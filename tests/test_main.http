@@ -1,0 +1,62 @@
+from fastapi.testclient import TestClient
+from app.main import app
+
+client = TestClient(app)
+
+# Exemplo de JRXML Mínimo
+SAMPLE_JRXML = """<?xml version="1.0" encoding="UTF-8"?>
+<jasperReport xmlns="http://jasperreports.sourceforge.net/jasperreports" name="Test">
+    <queryString><![CDATA[
+        SELECT * FROM Tabela1 t1
+        INNER JOIN Tabela2 ON t1.id = t2.id
+        WHERE t1.id = 1
+    ]]></queryString>
+</jasperReport>
+"""
+
+SAMPLE_JRXML_WITH_NOLOCK = """<?xml version="1.0" encoding="UTF-8"?>
+<jasperReport xmlns="http://jasperreports.sourceforge.net/jasperreports" name="Test">
+    <queryString><![CDATA[
+        SELECT * FROM Tabela1 WITH (NOLOCK)
+    ]]></queryString>
+</jasperReport>
+"""
+
+def test_inject_nolock_single_file():
+    response = client.post(
+        "/inject-nolock/file",
+        files={"file": ("relatorio.jrxml", SAMPLE_JRXML, "application/xml")}
+    )
+    assert response.status_code == 200
+    content = response.content.decode("utf-8")
+    # Verifica se adicionou nas duas tabelas
+    assert "FROM Tabela1 t1 WITH (NOLOCK)" in content
+    assert "JOIN Tabela2 WITH (NOLOCK)" in content
+
+def test_idempotency():
+    # Envia arquivo que JÁ tem nolock
+    response = client.post(
+        "/inject-nolock/file",
+        files={"file": ("relatorio.jrxml", SAMPLE_JRXML_WITH_NOLOCK, "application/xml")}
+    )
+    assert response.status_code == 200
+    content = response.content.decode("utf-8")
+    # Não deve ter duplicado (WITH (NOLOCK) WITH (NOLOCK))
+    assert content.count("WITH (NOLOCK)") == 1
+
+def test_invalid_xml():
+    response = client.post(
+        "/inject-nolock/file",
+        files={"file": ("bad.jrxml", "<xml>aberta sem fechar", "application/xml")}
+    )
+    assert response.status_code == 400
+    assert "XML malformado" in response.json()["detail"]
+
+def test_batch_processing():
+    files = [
+        ("files", ("rep1.jrxml", SAMPLE_JRXML, "application/xml")),
+        ("files", ("rep2.jrxml", SAMPLE_JRXML_WITH_NOLOCK, "application/xml"))
+    ]
+    response = client.post("/inject-nolock/batch", files=files)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
